@@ -10,11 +10,91 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const zlib = require('zlib');
 
 // Render automatically injects process.env.PORT
 const PORT = process.env.PORT || 3000;
 
-// PWA Icon (SVG) for Android Home Screen & APK
+// Pure Node.js PNG generator (zero dependencies) so PWABuilder unlocks Android APK packaging
+const CRC_TABLE = (() => {
+  const table = new Uint32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+    table[n] = c >>> 0;
+  }
+  return table;
+})();
+
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+
+function pngChunk(type, data) {
+  const lenBuf = Buffer.alloc(4);
+  lenBuf.writeUInt32BE(data.length, 0);
+  const typeBuf = Buffer.from(type, 'ascii');
+  const crcBuf = Buffer.alloc(4);
+  crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+  return Buffer.concat([lenBuf, typeBuf, data, crcBuf]);
+}
+
+function generateProChartPng(size) {
+  const rowSize = 1 + size * 3;
+  const raw = Buffer.alloc(rowSize * size);
+
+  for (let y = 0; y < size; y++) {
+    const rowStart = y * rowSize;
+    raw[rowStart] = 0; // PNG filter type: None
+    const ny = y / size;
+
+    for (let x = 0; x < size; x++) {
+      const nx = x / size;
+      let r = 19, g = 23, b = 34; // #131722 background
+
+      // Candle 1 (Red #ef5350)
+      if ((nx >= 0.22 && nx <= 0.31 && ny >= 0.43 && ny <= 0.70) ||
+          (nx >= 0.257 && nx <= 0.273 && ny >= 0.33 && ny <= 0.78)) {
+        r = 239; g = 83; b = 80;
+      }
+      // Candle 2 (Green #26a69a)
+      else if ((nx >= 0.455 && nx <= 0.545 && ny >= 0.29 && ny <= 0.66) ||
+               (nx >= 0.492 && nx <= 0.508 && ny >= 0.19 && ny <= 0.76)) {
+        r = 38; g = 166; b = 154;
+      }
+      // Candle 3 (Blue #2962ff)
+      else if ((nx >= 0.69 && nx <= 0.78 && ny >= 0.21 && ny <= 0.54) ||
+               (nx >= 0.727 && nx <= 0.743 && ny >= 0.14 && ny <= 0.62)) {
+        r = 41; g = 98; b = 255;
+      }
+
+      const idx = rowStart + 1 + x * 3;
+      raw[idx] = r;
+      raw[idx + 1] = g;
+      raw[idx + 2] = b;
+    }
+  }
+
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(size, 0);
+  ihdr.writeUInt32BE(size, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 2; // color type: RGB
+
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', zlib.deflateSync(raw)),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+const APP_ICON_192_PNG = generateProChartPng(192);
+const APP_ICON_512_PNG = generateProChartPng(512);
+
+// PWA Icon (SVG) for browser tab
 const APP_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
   <rect width="512" height="512" rx="112" fill="#131722"/>
   <rect x="116" y="220" width="44" height="140" rx="8" fill="#ef5350"/>
@@ -26,6 +106,7 @@ const APP_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 5
 </svg>`;
 
 const APP_MANIFEST = JSON.stringify({
+  id: '/',
   name: 'ProChart — Personal Trading Terminal',
   short_name: 'ProChart',
   description: 'Live NSE/BSE, Crypto Spot & Perpetual Futures Charting + Scanner',
@@ -35,8 +116,11 @@ const APP_MANIFEST = JSON.stringify({
   orientation: 'any',
   background_color: '#131722',
   theme_color: '#131722',
+  categories: ['finance', 'business'],
   icons: [
-    { src: '/icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any maskable' },
+    { src: '/icon-192.png', sizes: '192x192', type: 'image/png', purpose: 'any' },
+    { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'any' },
+    { src: '/icon-512.png', sizes: '512x512', type: 'image/png', purpose: 'maskable' },
   ],
 });
 
@@ -89,6 +173,14 @@ const server = http.createServer(async (req, res) => {
     // 2. PWA Assets & Health Check Routes
     if (reqUrl.pathname === '/manifest.json') {
       sendResponse(res, 200, APP_MANIFEST, 'application/manifest+json; charset=utf-8');
+      return;
+    }
+    if (reqUrl.pathname === '/icon-192.png') {
+      sendResponse(res, 200, APP_ICON_192_PNG, 'image/png');
+      return;
+    }
+    if (reqUrl.pathname === '/icon-512.png') {
+      sendResponse(res, 200, APP_ICON_512_PNG, 'image/png');
       return;
     }
     if (reqUrl.pathname === '/icon.svg') {
