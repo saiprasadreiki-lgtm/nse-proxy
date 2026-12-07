@@ -8,9 +8,46 @@
  */
 
 const http = require('http');
+const fs = require('fs');
+const path = require('path');
 
 // Render automatically injects process.env.PORT
 const PORT = process.env.PORT || 3000;
+
+// PWA Icon (SVG) for Android Home Screen & APK
+const APP_ICON_SVG = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#131722"/>
+  <rect x="116" y="220" width="44" height="140" rx="8" fill="#ef5350"/>
+  <rect x="134" y="170" width="8" height="230" rx="4" fill="#ef5350"/>
+  <rect x="234" y="150" width="44" height="190" rx="8" fill="#26a69a"/>
+  <rect x="252" y="100" width="8" height="290" rx="4" fill="#26a69a"/>
+  <rect x="352" y="110" width="44" height="165" rx="8" fill="#2962ff"/>
+  <rect x="370" y="72" width="8" height="245" rx="4" fill="#2962ff"/>
+</svg>`;
+
+const APP_MANIFEST = JSON.stringify({
+  name: 'ProChart — Personal Trading Terminal',
+  short_name: 'ProChart',
+  description: 'Live NSE/BSE, Crypto Spot & Perpetual Futures Charting + Scanner',
+  start_url: '/',
+  scope: '/',
+  display: 'standalone',
+  orientation: 'any',
+  background_color: '#131722',
+  theme_color: '#131722',
+  icons: [
+    { src: '/icon.svg', sizes: 'any', type: 'image/svg+xml', purpose: 'any maskable' },
+  ],
+});
+
+const SERVICE_WORKER_JS = `
+self.addEventListener('install', (e) => self.skipWaiting());
+self.addEventListener('activate', (e) => e.waitUntil(self.clients.claim()));
+self.addEventListener('fetch', (e) => {
+  if (e.request.method !== 'GET') return;
+  e.respondWith(fetch(e.request).catch(() => caches.match(e.request)));
+});
+`;
 
 // Allowed target domains so nobody else can misuse your free Render server
 const ALLOWED_HOSTS = [
@@ -18,6 +55,10 @@ const ALLOWED_HOSTS = [
   'query2.finance.yahoo.com',
   'archives.nseindia.com',
   'www.nseindia.com',
+  'fapi.binance.com',
+  'api.india.delta.exchange',
+  'api.coindcx.com',
+  'public.coindcx.com',
 ];
 
 /**
@@ -45,15 +86,39 @@ const server = http.createServer(async (req, res) => {
     const reqUrl = new URL(req.url, `http://${req.headers.host || 'localhost'}`);
     const targetParam = reqUrl.searchParams.get('url');
 
-    // 2. Health Check Route (required by Render to mark service as Live)
+    // 2. PWA Assets & Health Check Routes
+    if (reqUrl.pathname === '/manifest.json') {
+      sendResponse(res, 200, APP_MANIFEST, 'application/manifest+json; charset=utf-8');
+      return;
+    }
+    if (reqUrl.pathname === '/icon.svg') {
+      sendResponse(res, 200, APP_ICON_SVG, 'image/svg+xml; charset=utf-8');
+      return;
+    }
+    if (reqUrl.pathname === '/sw.js') {
+      sendResponse(res, 200, SERVICE_WORKER_JS, 'application/javascript; charset=utf-8');
+      return;
+    }
+    if (reqUrl.pathname === '/health') {
+      sendResponse(res, 200, JSON.stringify({ status: 'ok', service: 'ProChart App & Proxy' }));
+      return;
+    }
+
+    // Serve the full ProChart App directly on / when index.html is in the repo
     if (!targetParam) {
+      const indexPath = path.join(__dirname, 'index.html');
+      if (fs.existsSync(indexPath)) {
+        const html = fs.readFileSync(indexPath, 'utf8');
+        sendResponse(res, 200, html, 'text/html; charset=utf-8');
+        return;
+      }
       sendResponse(
         res,
         200,
         JSON.stringify({
           status: 'ok',
           service: 'ProChart NSE/BSE Proxy',
-          usage: '/?url=https://query2.finance.yahoo.com/v8/finance/chart/TCS.NS?interval=5m&range=5d',
+          note: 'Upload index.html to the same GitHub repo to open your ProChart app directly on this URL.',
         })
       );
       return;
